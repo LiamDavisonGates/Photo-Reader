@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!-- Prevents accidental zooming which can confuse users -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Easy Text Reader</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <style>
+        /* Base high-contrast setup */
+        body, html {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            background-color: #000000;
+            color: #FFFFFF;
+            font-family: sans-serif;
+            overflow: hidden;
+            touch-action: manipulation; /* Improves tap responsiveness */
+        }
+        
+        /* Ensure the video fills its container but maintains aspect ratio */
+        #camera {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .huge-btn {
+            font-size: 2rem; /* Very large text */
+            font-weight: bold;
+            padding: 1.5rem;
+            border-radius: 1rem;
+            width: 100%;
+            text-transform: uppercase;
+            box-shadow: 0 8px 16px rgba(0,0,0,0.5);
+        }
+    </style>
+</head>
+<body class="flex flex-col h-screen w-screen">
+
+    <!-- STATE 1: CAMERA VIEWFINDER -->
+    <div id="view-camera" class="flex-grow flex flex-col h-full w-full">
+        <!-- Error message container if camera fails -->
+        <div id="camera-error" class="hidden bg-red-600 text-white text-2xl p-4 text-center font-bold">
+            Cannot access camera. Please check permissions.
+        </div>
+        
+        <!-- Camera feed -->
+        <div class="flex-grow relative bg-gray-900 overflow-hidden">
+            <video id="camera" autoplay playsinline></video>
+        </div>
+        
+        <!-- Capture Button -->
+        <div class="p-4 bg-black border-t-4 border-yellow-400">
+            <button id="btn-capture" class="huge-btn bg-yellow-400 text-black border-4 border-yellow-500 active:bg-yellow-500 transition-colors">
+                📸 READ TEXT
+            </button>
+        </div>
+    </div>
+
+    <!-- STATE 2: PROCESSING (Hidden by default) -->
+    <div id="view-processing" class="hidden h-full w-full flex flex-col items-center justify-center bg-black p-8 text-center">
+        <div class="animate-pulse text-yellow-400 mb-8">
+            <svg class="w-32 h-32 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+            </svg>
+        </div>
+        <h1 class="text-5xl font-bold text-yellow-400">READING TEXT...</h1>
+        <p class="text-3xl mt-4 text-white">Please wait</p>
+    </div>
+
+    <!-- STATE 3: RESULTS (Hidden by default) -->
+    <div id="view-results" class="hidden h-full w-full flex flex-col bg-black p-4">
+        <h2 class="text-3xl font-bold text-yellow-400 mb-2 border-b-2 border-yellow-400 pb-2">Found Text:</h2>
+        
+        <!-- Scrollable text area for the result -->
+        <div id="result-text" class="flex-grow overflow-y-auto text-4xl leading-relaxed text-white p-2 mb-4 bg-gray-900 rounded-lg">
+            <!-- Text goes here -->
+        </div>
+        
+        <!-- Action Buttons -->
+        <div class="flex flex-col gap-4 mt-auto">
+            <button id="btn-repeat" class="huge-btn bg-blue-600 text-white border-4 border-blue-500 active:bg-blue-700">
+                🔊 READ AGAIN
+            </button>
+            <button id="btn-reset" class="huge-btn bg-gray-700 text-white border-4 border-gray-600 active:bg-gray-800">
+                🔄 NEW PHOTO
+            </button>
+        </div>
+    </div>
+
+    <!-- Hidden canvas used to grab the image frame from the video -->
+    <canvas id="snapshot" class="hidden"></canvas>
+
+    <script>
+        // DOM Elements
+        const viewCamera = document.getElementById('view-camera');
+        const viewProcessing = document.getElementById('view-processing');
+        const viewResults = document.getElementById('view-results');
+        
+        const videoElement = document.getElementById('camera');
+        const canvasElement = document.getElementById('snapshot');
+        const resultTextElement = document.getElementById('result-text');
+        const cameraError = document.getElementById('camera-error');
+        
+        const btnCapture = document.getElementById('btn-capture');
+        const btnRepeat = document.getElementById('btn-repeat');
+        const btnReset = document.getElementById('btn-reset');
+
+        let currentSpokenText = "";
+
+        // Function to handle speaking out loud
+        function speakOutLoud(text, rate = 0.85) {
+            // Cancel any current speech
+            window.speechSynthesis.cancel();
+            
+            // Wait slightly to ensure cancellation completes
+            setTimeout(() => {
+                const utterance = new SpeechSynthesisUtterance(text);
+                utterance.rate = rate; // Slightly slower for easier comprehension
+                utterance.pitch = 1;
+                window.speechSynthesis.speak(utterance);
+            }, 50);
+        }
+
+        // Initialize Camera
+        async function startCamera() {
+            try {
+                // Request the rear camera
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: "environment" },
+                    audio: false 
+                });
+                videoElement.srcObject = stream;
+                cameraError.classList.add('hidden');
+            } catch (err) {
+                console.error("Error accessing camera: ", err);
+                cameraError.classList.remove('hidden');
+                speakOutLoud("Error accessing camera. Please check device permissions.");
+            }
+        }
+
+        // Switch visible screens
+        function showView(viewId) {
+            viewCamera.classList.add('hidden');
+            viewProcessing.classList.add('hidden');
+            viewResults.classList.add('hidden');
+            
+            document.getElementById(viewId).classList.remove('hidden');
+        }
+
+        // Handle Capture & OCR Process
+        btnCapture.addEventListener('click', async () => {
+            // Immediate feedback
+            speakOutLoud("Reading text, please wait.");
+            showView('view-processing');
+
+            // Draw current video frame to canvas
+            const context = canvasElement.getContext('2d');
+            canvasElement.width = videoElement.videoWidth;
+            canvasElement.height = videoElement.videoHeight;
+            context.drawImage(videoElement, 0, 0, canvasElement.width, canvasElement.height);
+            
+            // Get image data URL
+            const imageData = canvasElement.toDataURL('image/png');
+
+            try {
+                // Run Tesseract OCR
+                const result = await Tesseract.recognize(
+                    imageData,
+                    'eng',
+                    { 
+                        // You can uncomment this to see progress in console
+                        // logger: m => console.log(m) 
+                    }
+                );
+
+                let foundText = result.data.text.trim();
+
+                if (!foundText || foundText.length < 2) {
+                    foundText = "No clear text found. Please try again with better lighting or hold the phone steady.";
+                }
+
+                currentSpokenText = foundText;
+                resultTextElement.innerText = foundText;
+                
+                showView('view-results');
+                speakOutLoud(foundText);
+
+            } catch (error) {
+                console.error("OCR Error:", error);
+                const errorMsg = "Sorry, an error occurred while trying to read the text.";
+                currentSpokenText = errorMsg;
+                resultTextElement.innerText = errorMsg;
+                showView('view-results');
+                speakOutLoud(errorMsg);
+            }
+        });
+
+        // Repeat Audio Button
+        btnRepeat.addEventListener('click', () => {
+            if (currentSpokenText) {
+                speakOutLoud(currentSpokenText);
+            }
+        });
+
+        // New Photo Button
+        btnReset.addEventListener('click', () => {
+            window.speechSynthesis.cancel();
+            speakOutLoud("Camera ready.");
+            resultTextElement.innerText = "";
+            currentSpokenText = "";
+            showView('view-camera');
+        });
+
+        // Start the camera when the page loads
+        window.addEventListener('load', () => {
+            startCamera();
+        });
+    </script>
+</body>
+</html>
